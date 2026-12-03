@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import '../domain/frontmatter.dart';
 import '../domain/git_import.dart';
 import '../domain/library.dart';
+import '../domain/skill_rename.dart';
 import 'cabinet_paths.dart';
 import 'fs_util.dart';
 import 'library_service.dart';
@@ -82,21 +83,22 @@ class GitImportService {
     for (final path in findSkillDirs(checkout, limit: maxCandidates)) {
       final relative = _repositoryPath(checkout, path);
       final name = relative.isEmpty ? repository : p.basename(path);
-      final source = sources[name];
-      final duplicate = lexists(p.join(paths.storeDir, name));
+      // Tracked under whatever name it was kept as.
+      final tracked = sources.values.any(
+        (source) =>
+            source.sourceUrl == sourceUrl &&
+            source.ref == ref &&
+            (source.repositoryPath == '.' ? '' : source.repositoryPath) == relative &&
+            lexists(p.join(paths.storeDir, source.skillName)),
+      );
       candidates.add(
         GitSkillCandidate(
           name: name,
           repositoryPath: relative,
           localPath: path,
           description: _descriptionAt(path),
-          duplicate: duplicate,
-          tracked:
-              duplicate &&
-              source != null &&
-              source.sourceUrl == sourceUrl &&
-              source.ref == ref &&
-              source.repositoryPath == relative,
+          duplicate: lexists(p.join(paths.storeDir, name)),
+          tracked: tracked,
           blockedReason: _blockedReason(path),
         ),
       );
@@ -148,18 +150,40 @@ class GitImportService {
     ];
   }
 
-  GitImportResult importSelected(GitImportPreview preview, Iterable<String> pathsToImport) {
+  // [names] keeps a skill under another name than its folder's (keyed by
+  // repository path); without one, a skill of a name the store already
+  // has replaces the store's copy.
+  GitImportResult importSelected(
+    GitImportPreview preview,
+    Iterable<String> pathsToImport, {
+    Map<String, String> names = const {},
+  }) {
     final session = _validatedSession(preview.checkoutPath);
     final selectedPaths = pathsToImport.toSet();
-    final selected = preview.candidates.where(
-      (candidate) => selectedPaths.contains(candidate.repositoryPath) && candidate.selectable,
-    );
-    final names = <String>{};
+    final selected = preview.candidates
+        .where((candidate) => selectedPaths.contains(candidate.repositoryPath) && candidate.selectable)
+        .toList();
+    String target(GitSkillCandidate candidate) => names[candidate.repositoryPath] ?? candidate.name;
+    final targets = <String>{};
     for (final candidate in selected) {
-      if (!names.add(candidate.name)) {
-        throw GitImportException('Choose one folder for ${candidate.name}; two would replace each other');
+      final name = target(candidate);
+      if (!targets.add(name)) {
+        throw GitImportException('Two selected skills would both be named $name; rename one of them');
+      }
+      if (name == candidate.name) continue;
+      if (!isValidSkillName(name) || !isPlainName(name)) {
+        throw GitImportException('"$name" is not a valid skill name: use lowercase letters, digits and hyphens');
+      }
+      if (lexists(p.join(paths.storeDir, name))) {
+        throw GitImportException('A skill named $name is already in the library; choose another name');
       }
     }
+    final existing = _readSources();
+    final renames = {
+      ..._renamesFor(existing, preview.sourceUrl, preview.ref),
+      for (final candidate in selected)
+        if (target(candidate) != candidate.name) candidate.name: target(candidate),
+    };
     if (selected.isEmpty) {
       discard(preview);
       return GitImportResult(LibraryImportResult(LibraryService(paths).scan()));
@@ -171,9 +195,11 @@ class GitImportService {
       final replacing = <String, String>{};
       for (final candidate in selected) {
         final source = _validatedCandidate(preview.checkoutPath, candidate.localPath);
-        final destination = p.join(staging.path, candidate.name);
+        final name = target(candidate);
+        final destination = p.join(staging.path, name);
         _copyTreeSafe(source, destination);
-        if (candidate.duplicate) {
+        _rewriteNames(destination, ownName: name == candidate.name ? null : name, renames: renames);
+        if (name == candidate.name && candidate.duplicate) {
           replacing[candidate.name] = destination;
         } else {
           fresh.add(destination);
@@ -205,15 +231,16 @@ class GitImportService {
       var saved = 0;
       if (result.imported.isNotEmpty) {
         final records = <String, GitSourceRecord>{
-          ..._readSources(),
+          ...existing,
           for (final candidate in selected)
-            if (result.imported.contains(candidate.name))
-              candidate.name: GitSourceRecord(
-                skillName: candidate.name,
+            if (result.imported.contains(target(candidate)))
+              target(candidate): GitSourceRecord(
+                skillName: target(candidate),
                 sourceUrl: preview.sourceUrl,
                 ref: preview.ref,
                 repositoryPath: candidate.repositoryPath,
                 revision: preview.revision,
+                upstreamName: target(candidate) == candidate.name ? null : candidate.name,
               ),
         };
         try {
@@ -462,6 +489,7 @@ class GitImportService {
     final incoming = p.join(session, 'incoming', name);
     final local = p.join(session, 'local', name);
     _copyTreeSafe(_trackedSkill(checkout, source), incoming);
+    _rewriteFor(incoming, source, _readSources());
     _copyTreeSafe(p.join(paths.storeDir, name), local);
     return (local, incoming);
   }
@@ -559,6 +587,7 @@ class GitImportService {
             final skill = _trackedSkill(checkout, record);
             final staged = p.join(staging.path, name);
             _copyTreeSafe(skill, staged);
+            _rewriteFor(staged, record, records);
             _replaceInStore(name, staged);
             nextRecords[name] = record.withRevision(revision, updatedAt: DateTime.now().toUtc());
             updated.add(name);
@@ -740,6 +769,37 @@ class GitImportService {
   }
 
   List<GitRepositoryDiscovery> repositories() => _readRepositories().values.toList();
+
+  // Repository name → store name for the skills of one repository kept
+  // under another name.
+  static Map<String, String> _renamesFor(Map<String, GitSourceRecord> records, String sourceUrl, String ref) => {
+    for (final record in records.values)
+      if (record.sourceUrl == sourceUrl && record.ref == ref && record.upstreamName != null)
+        record.upstreamName!: record.skillName,
+  };
+
+  void _rewriteFor(String dir, GitSourceRecord record, Map<String, GitSourceRecord> records) => _rewriteNames(
+    dir,
+    ownName: record.upstreamName == null ? null : record.skillName,
+    renames: _renamesFor(records, record.sourceUrl, record.ref),
+  );
+
+  // Carries renames into a staged copy's Markdown; see skill_rename.dart.
+  static void _rewriteNames(String dir, {String? ownName, required Map<String, String> renames}) {
+    if (ownName == null && renames.isEmpty) return;
+    for (final file in Directory(dir).listSync(recursive: true).whereType<File>()) {
+      if (p.extension(file.path).toLowerCase() != '.md') continue;
+      final String before;
+      try {
+        before = utf8.decode(file.readAsBytesSync());
+      } on FormatException {
+        continue;
+      }
+      final isSkillFile = p.equals(file.path, p.join(dir, 'SKILL.md'));
+      final after = renameSkillText(before, ownName: isSkillFile ? ownName : null, renames: renames);
+      if (after != before) file.writeAsStringSync(after);
+    }
+  }
 
   Map<String, GitRepositoryDiscovery> _readRepositories() {
     final active = {for (final source in _readSources().values) '${source.sourceUrl}\u0000${source.ref}'};

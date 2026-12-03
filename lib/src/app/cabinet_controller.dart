@@ -363,11 +363,15 @@ class CabinetController extends ChangeNotifier {
     }
   }
 
-  Future<void> importGit(GitImportPreview preview, Iterable<String> paths) async {
+  Future<void> importGit(GitImportPreview preview, GitImportChoice choice) async {
     _clearNotice();
     try {
-      final result = await _backend.importGit(preview, paths.toList());
+      final result = await _backend.importGit(preview, choice);
       _libraryLoaded(result.library.snapshot);
+      final set = choice.setName;
+      if (set != null && result.library.imported.isNotEmpty) {
+        _collectionsLoaded(await _backend.addToSet(set, result.library.imported));
+      }
       _gitSourcesLoaded(await _backend.gitSources());
       _gitRepositoriesLoaded(await _backend.gitRepositories());
       // A replaced skill may be the one open in the preview.

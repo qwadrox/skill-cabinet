@@ -127,7 +127,7 @@ class _GitUpdatesSheetState extends State<_GitUpdatesSheet> {
         final choice = await showGitImportSheet(context, preview, onlyPaths: {skill.repositoryPath});
         if (mounted) setState(() => _choosingDiscovery = false);
         if (!mounted || choice == null || choice.repositoryPaths.isEmpty) return;
-        await controller.importGit(preview, choice.repositoryPaths);
+        await controller.importGit(preview, choice);
         if (mounted) {
           setState(() {
             _selected.retainWhere((name) => controller.gitSources[name]?.state == GitTrackingState.updateAvailable);

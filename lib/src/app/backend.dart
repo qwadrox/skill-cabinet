@@ -68,9 +68,9 @@ class CabinetBackend {
     return _runAsync(() => service.preview(url));
   }
 
-  Future<GitImportResult> importGit(GitImportPreview preview, List<String> paths) {
+  Future<GitImportResult> importGit(GitImportPreview preview, GitImportChoice choice) {
     final service = _git;
-    return _run(() => service.importSelected(preview, paths));
+    return _run(() => service.importSelected(preview, choice.repositoryPaths, names: choice.names));
   }
 
   Future<void> discardGitPreview(GitImportPreview preview) {
@@ -150,6 +150,11 @@ class CabinetBackend {
   Future<CollectionsSnapshot> renameSet(String oldName, String newName) {
     final s = _collections;
     return _run(() => s.renameSet(oldName, newName));
+  }
+
+  Future<CollectionsSnapshot> addToSet(String set, List<String> skills) {
+    final s = _collections;
+    return _run(() => s.addToSet(set, skills));
   }
 
   Future<CollectionsSnapshot> setMembership(String set, String skill, {required bool member}) {

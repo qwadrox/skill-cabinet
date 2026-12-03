@@ -66,8 +66,10 @@ class GitSourceRecord {
     this.remoteRevision,
     this.lastCheckError,
     this.hasContentChanges,
+    this.upstreamName,
   });
 
+  // The name in the store, which is the key of the record.
   final String skillName;
   final String sourceUrl;
   final String ref;
@@ -78,6 +80,9 @@ class GitSourceRecord {
   final String? lastCheckError;
   // Null for older repository-only checks; those must be checked against files.
   final bool? hasContentChanges;
+  // The repository's name for the skill when it is kept under another one
+  // (see skill_rename.dart); null when the two are the same.
+  final String? upstreamName;
 
   // Browser address for HTTPS, SSH, and SCP-style Git remotes.
   String? get repositoryWebUrl {
@@ -118,6 +123,7 @@ class GitSourceRecord {
         remoteRevision: remote ?? remoteRevision,
         lastCheckError: error,
         hasContentChanges: contentChanges ?? hasContentChanges,
+        upstreamName: upstreamName,
       );
 
   GitSourceRecord withRevision(String value, {required DateTime updatedAt}) => GitSourceRecord(
@@ -129,6 +135,7 @@ class GitSourceRecord {
     lastCheckedAt: updatedAt,
     remoteRevision: value,
     hasContentChanges: false,
+    upstreamName: upstreamName,
   );
 
   Map<String, Object> toJson() {
@@ -147,6 +154,8 @@ class GitSourceRecord {
     if (error != null) json['lastCheckError'] = error;
     final changes = hasContentChanges;
     if (changes != null) json['hasContentChanges'] = changes;
+    final upstream = upstreamName;
+    if (upstream != null) json['upstreamName'] = upstream;
     return json;
   }
 
@@ -172,6 +181,7 @@ class GitSourceRecord {
       remoteRevision: text('remoteRevision'),
       lastCheckError: text('lastCheckError'),
       hasContentChanges: value['hasContentChanges'] is bool ? value['hasContentChanges'] as bool : null,
+      upstreamName: text('upstreamName'),
     );
   }
 }
@@ -280,11 +290,28 @@ class GitUpdateApplyResult {
   final Map<String, String> failures;
 }
 
+// What the import sheet hands back: the folders to import, the store name
+// of each one imported under another name, and the skill set to add them
+// to (created when missing).
+class GitImportChoice {
+  const GitImportChoice(this.repositoryPaths, {this.names = const {}, this.setName});
+
+  final List<String> repositoryPaths;
+  final Map<String, String> names;
+  final String? setName;
+}
+
 class GitImportResult {
   const GitImportResult(this.library, {this.sourcesSaved = 0});
 
   final LibraryImportResult library;
   final int sourcesSaved;
+}
+
+// The account part of owner/repo, for suffixing a renamed skill.
+String repositoryOwner(String url) {
+  final label = repositoryLabel(url);
+  return label.contains('/') ? label.split('/').first : label;
 }
 
 // owner/repo of a Git URL, for headings.

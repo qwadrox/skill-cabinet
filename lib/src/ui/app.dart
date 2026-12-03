@@ -143,7 +143,7 @@ class _CabinetShellState extends State<CabinetShell> {
       await _controller.discardGitPreview(preview);
       return;
     }
-    await _controller.importGit(preview, choice.repositoryPaths);
+    await _controller.importGit(preview, choice);
   }
 
   void _find() {

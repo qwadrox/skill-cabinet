@@ -395,8 +395,11 @@ Group findings by severity, with evidence and suggested fixes.
     await waitForWork(() => find.text('SKILLS FOUND · 1').evaluate().isNotEmpty);
     await tester.pumpAndSettle();
     expect(find.text('SKILLS FOUND · 1'), findsOneWidget);
-    expect(find.text('0 selected'), findsOneWidget);
-    expect(tester.widget<PushButton>(find.widgetWithText(PushButton, 'Import & track')).onPressed, isNull);
+    // A name the library has starts checked under a new name; the local
+    // copy is only replaced by choosing so on the row.
+    expect(find.text('1 selected · 1 renamed', findRichText: true), findsOneWidget);
+    expect(find.text('Keep both, import as'), findsOneWidget);
+    expect(tester.widget<PushButton>(find.widgetWithText(PushButton, 'Import & track')).onPressed, isNotNull);
     await tester.tap(find.text('Cancel'));
     await waitForWork(() => find.text('Loading…').evaluate().isEmpty);
     await tester.pumpAndSettle();

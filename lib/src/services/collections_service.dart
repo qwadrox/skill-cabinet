@@ -66,6 +66,23 @@ class CollectionsService {
     return _commit(state);
   }
 
+  // Adds skills to a set, creating it when there is none of that name, e.g.
+  // the set a Git import goes into.
+  CollectionsSnapshot addToSet(String rawName, Iterable<String> skills) {
+    final state = _read();
+    final name = rawName.trim();
+    if (name.isEmpty) return _snapshot(state, Notice.none);
+    var set = _find(state, name);
+    if (set == null) {
+      set = _StoredSet(name, [], _leastUsedColor(state));
+      state.add(set);
+    }
+    for (final skill in skills) {
+      if (!set.skills.contains(skill)) set.skills.add(skill);
+    }
+    return _commit(state);
+  }
+
   // Drops a skill from every set, e.g. after it was deleted from the Library.
   CollectionsSnapshot dropSkill(String skill) {
     final state = _read();
