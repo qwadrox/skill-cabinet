@@ -46,16 +46,23 @@ class SkillPane extends StatelessWidget {
                 ),
         ),
         Expanded(
-          child: !controller.loaded
-              ? const Center(child: ProgressCircle())
-              : ListView(
-                  controller: scroll,
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
-                  children: _entries(context, controller),
-                ),
+          child: !controller.loaded ? const Center(child: ProgressCircle()) : _list(_entries(context, controller)),
         ),
         const _StatusBar(),
       ],
+    );
+  }
+
+  // Built lazily; keyed rows keep their place (and state) as the list
+  // above them grows or shrinks.
+  Widget _list(List<Widget> children) {
+    final indexes = <Key, int>{for (var i = 0; i < children.length; i++) ?children[i].key: i};
+    return ListView.builder(
+      controller: scroll,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+      itemCount: children.length,
+      itemBuilder: (context, index) => children[index],
+      findChildIndexCallback: (key) => indexes[key],
     );
   }
 
@@ -118,12 +125,21 @@ class SkillPane extends StatelessWidget {
       }
     }
 
+    // A skill in two sets is listed under both; the set it is listed
+    // under keeps its keys apart.
+    var section = '';
     for (final entry in entries) {
+      if (entry is PaneSetHeader) section = entry.set.name;
       widgets.add(switch (entry) {
         PaneLabel(:final text) => SectionLabel(text.toUpperCase()),
-        PaneSetHeader() => _SetHeader(entry),
-        PaneRepoHeader() => _RepoHeader(entry),
-        PaneSkill(:final row, :final nested) => _SkillTile(row, nested: nested, inSetView: set != null),
+        PaneSetHeader() => _SetHeader(entry, key: ValueKey('set:$section')),
+        PaneRepoHeader(:final sourceUrl) => _RepoHeader(entry, key: ValueKey('repo:$sourceUrl')),
+        PaneSkill(:final row, :final nested) => _SkillTile(
+          row,
+          nested: nested,
+          inSetView: set != null,
+          key: ValueKey(nested && section.isNotEmpty ? 'set:$section/skill:${row.name}' : 'skill:${row.name}'),
+        ),
       });
     }
 
@@ -163,7 +179,7 @@ class SkillPane extends StatelessWidget {
         );
       }
       for (final row in addable) {
-        widgets.add(_AddableTile(row, set: set.name));
+        widgets.add(_AddableTile(row, set: set.name, key: ValueKey('add:${row.name}')));
       }
     }
 
@@ -257,7 +273,7 @@ class NoticeBanner extends StatelessWidget {
 
 // A skill set's header in the sectioned "All skills" view.
 class _SetHeader extends StatelessWidget {
-  const _SetHeader(this.entry);
+  const _SetHeader(this.entry, {super.key});
 
   final PaneSetHeader entry;
 
@@ -316,7 +332,7 @@ class _SetHeader extends StatelessWidget {
 
 // A Git repository's header among the skills in no set.
 class _RepoHeader extends StatelessWidget {
-  const _RepoHeader(this.entry);
+  const _RepoHeader(this.entry, {super.key});
 
   final PaneRepoHeader entry;
 
@@ -357,7 +373,7 @@ class _RepoHeader extends StatelessWidget {
 }
 
 class _SkillTile extends StatelessWidget {
-  const _SkillTile(this.row, {required this.nested, required this.inSetView});
+  const _SkillTile(this.row, {super.key, required this.nested, required this.inSetView});
 
   final SkillRow row;
   final bool nested;
@@ -465,7 +481,7 @@ class _SkillTile extends StatelessWidget {
 }
 
 class _AddableTile extends StatelessWidget {
-  const _AddableTile(this.row, {required this.set});
+  const _AddableTile(this.row, {super.key, required this.set});
 
   final SkillRow row;
   final String set;

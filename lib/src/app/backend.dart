@@ -23,6 +23,9 @@ class CabinetBackend {
 
   final CabinetPaths paths;
   Future<void> _tail = Future.value();
+  // Each repository's found icon by the time of its Git index, kept here
+  // because the isolates that look for icons do not outlive one call.
+  Map<String, (int, String?)> _projectIcons = const {};
 
   LibraryService get _library => LibraryService(paths);
   GitImportService get _git => GitImportService(paths);
@@ -37,15 +40,9 @@ class CabinetBackend {
     return result;
   }
 
-  // Network work that touches only Git's own data: kept out of the queue
-  // so a slow remote never holds up an edit.
+  // Reads and network work that write no state file: kept out of the queue
+  // so a slow remote never holds up an edit, nor an edit a read.
   Future<T> _runOffQueue<T>(Future<T> Function() op) => Isolate.run(op);
-
-  Future<T> _runAsync<T>(Future<T> Function() op) {
-    final result = _tail.then((_) => Isolate.run(op));
-    _tail = result.then((_) {}, onError: (_) {});
-    return result;
-  }
 
   // Library
   Future<LibrarySnapshot> scan() {
@@ -65,7 +62,7 @@ class CabinetBackend {
 
   Future<GitImportPreview> previewGit(String url) {
     final service = _git;
-    return _runAsync(() => service.preview(url));
+    return _runOffQueue(() => service.preview(url));
   }
 
   Future<GitImportResult> importGit(GitImportPreview preview, GitImportChoice choice) {
@@ -95,7 +92,7 @@ class CabinetBackend {
 
   Future<GitImportPreview> previewGitRepository(String sourceUrl, String ref) {
     final service = _git;
-    return _runAsync(() => service.previewRepository(sourceUrl, ref));
+    return _runOffQueue(() => service.previewRepository(sourceUrl, ref));
   }
 
   Future<void> dismissGitDiscovery(String sourceUrl, String ref, String repositoryPath) {
@@ -103,22 +100,26 @@ class CabinetBackend {
     return _run(() => service.dismissDiscovery(sourceUrl, ref, repositoryPath));
   }
 
-  Future<GitUpdateCheckResult> checkGitUpdates({bool force = false}) {
+  // Cloned and compared off the queue; only the merge into the state files
+  // waits its turn.
+  Future<GitUpdateCheckResult> checkGitUpdates({bool force = false}) async {
     final service = _git;
-    return _runAsync(() => service.checkForUpdates(force: force));
+    final check = await _runOffQueue(() => service.fetchUpdateCheck(force: force));
+    return _run(() => service.saveUpdateCheck(check));
   }
 
   Future<GitUpdatePreview> previewGitUpdate(String skillName) {
     final service = _git;
-    return _runAsync(() => service.previewUpdate(skillName));
+    return _runOffQueue(() => service.previewUpdate(skillName));
   }
 
   Future<GitUpdateApplyResult> applyGitUpdates(
     List<String> skillNames, {
     Map<String, String> reviewedRevisions = const {},
-  }) {
+  }) async {
     final service = _git;
-    return _runAsync(() => service.applyUpdates(skillNames, reviewedRevisions: reviewedRevisions));
+    final download = await _runOffQueue(() => service.downloadUpdates(skillNames));
+    return _run(() => service.installUpdates(download, reviewedRevisions: reviewedRevisions));
   }
 
   Future<LibraryDeleteResult> deleteSkill(String name) {
@@ -126,9 +127,10 @@ class CabinetBackend {
     return _run(() => s.deleteSkill(name));
   }
 
+  // Reads one file, so a queued Git merge or edit never holds it up.
   Future<SkillPreview> preview(String name) {
     final s = _library;
-    return _run(() => s.preview(name));
+    return _runOffQueue(() async => s.preview(name));
   }
 
   // Collections
@@ -235,9 +237,15 @@ class CabinetBackend {
 
   // Projects: reads other tools' files and runs bb, writes nothing, so it
   // stays off the queue.
-  Future<List<ProjectInfo>> discoverProjects(List<String> extra) {
+  Future<List<ProjectInfo>> discoverProjects(List<String> extra) async {
     final s = _projects;
-    return _runOffQueue(() async => s.discover(extra));
+    final cache = _projectIcons;
+    final (projects, icons) = await _runOffQueue(() async {
+      final icons = {...cache};
+      return (s.discover(extra, iconCache: icons), icons);
+    });
+    _projectIcons = icons;
+    return projects;
   }
 
   Future<List<ProjectIcon>> projectIconChoices(String path) {

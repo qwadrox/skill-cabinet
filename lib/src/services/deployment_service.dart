@@ -469,22 +469,24 @@ class DeploymentService {
     },
   };
 
-  List<String> _setMembers(String setName) {
+  // Each set's members, by set name, read once per reconcile.
+  Map<String, List<String>> _setMembers() {
     final raw = readJson(paths.collectionsFile);
-    if (raw is! Map || raw['groups'] is! List) return [];
+    if (raw is! Map || raw['groups'] is! List) return const {};
+    final members = <String, List<String>>{};
     for (final g in raw['groups'] as List) {
-      if (g is Map && g['name'] == setName) return stringList(g['skills']);
+      if (g is Map && g['name'] is String) members.putIfAbsent(g['name'] as String, () => stringList(g['skills']));
     }
-    return [];
+    return members;
   }
 
   // Every skill an agent is meant to have: its sets' members plus its
   // standalone skills, deduplicated. Names the store cannot satisfy are
   // kept here — they are the user's stated intent, and dropping them
   // silently is what used to make a deleted skill vanish without a word.
-  List<String> _requestedNames(_State state, AgentDefinition agent) {
+  List<String> _requestedNames(_State state, AgentDefinition agent, Map<String, List<String>> members) {
     final assignment = state.assignmentOf(agent.key);
-    return {for (final set in assignment.sets) ..._setMembers(set), ...assignment.skills}.toList();
+    return {for (final set in assignment.sets) ...?members[set], ...assignment.skills}.toList();
   }
 
   // Of those, the ones the store can actually deploy.
@@ -511,9 +513,12 @@ class DeploymentService {
   // unmounted volume, say) is not ours to audit.
   List<HealthIssue> _reconcile(_State state) {
     final issues = <HealthIssue>[];
+    final members = _setMembers();
+    final deployable = <String, Set<String>>{};
     for (final agent in _configured(state)) {
-      final requested = _requestedNames(state, agent);
-      final active = _deployable(requested);
+      final requested = _requestedNames(state, agent, members);
+      final ordered = _deployable(requested);
+      final active = deployable[agent.key] = ordered.toSet();
       final dir = _dir(agent);
       final enabled = !state.disabledProviders.contains(agent.key);
       for (final entry in listDir(dir)) {
@@ -538,7 +543,7 @@ class DeploymentService {
       }
       if (active.isEmpty) continue;
       Directory(dir).createSync(recursive: true);
-      for (final name in active) {
+      for (final name in ordered) {
         final link = p.join(dir, name);
         if (lexists(link)) {
           if (!_isManagedLink(link)) {
@@ -557,7 +562,7 @@ class DeploymentService {
         Link(link).createSync(p.join(paths.storeDir, name));
       }
     }
-    issues.addAll(_reconcileProjects(state));
+    issues.addAll(_reconcileProjects(state, members, deployable));
     issues.sort((a, b) => a.compareTo(b));
     return issues;
   }
@@ -577,19 +582,24 @@ class DeploymentService {
     return readers;
   }
 
-  List<HealthIssue> _reconcileProjects(_State state) {
+  // [deployable]: what each agent already has everywhere.
+  List<HealthIssue> _reconcileProjects(
+    _State state,
+    Map<String, List<String>> members,
+    Map<String, Set<String>> deployable,
+  ) {
     final issues = <HealthIssue>[];
     final readers = _projectReaders(state);
-    // What each enabled agent already has everywhere.
     final global = {
       for (final agents in readers.values)
-        for (final agent in agents) agent.key: _deployable(_requestedNames(state, agent)).toSet(),
+        for (final agent in agents) agent.key: deployable[agent.key]!,
     };
     for (final e in state.projects.entries) {
       final root = paths.resolveUser(e.key);
       if (!FileSystemEntity.isDirectorySync(root)) continue;
-      final requested = {for (final set in e.value.sets) ..._setMembers(set)}.toList();
-      final active = _deployable(requested);
+      final requested = {for (final set in e.value.sets) ...?members[set]}.toList();
+      final ordered = _deployable(requested);
+      final active = ordered.toSet();
       final label = p.basename(root);
       if (readers.isNotEmpty) {
         for (final name in requested) {
@@ -608,7 +618,7 @@ class DeploymentService {
         for (final folder in _allProjectFolders)
           folder: [
             if (readers[folder] case final agents?)
-              for (final name in active)
+              for (final name in ordered)
                 if (!agents.every((agent) => global[agent.key]!.contains(name))) name,
           ],
       };

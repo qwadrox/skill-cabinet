@@ -7,14 +7,16 @@ import 'notice.dart';
 const setColorCount = 6;
 
 class SkillSet {
-  const SkillSet({required this.name, required this.skills, required this.color});
+  SkillSet({required this.name, required this.skills, required this.color});
 
   final String name;
   final List<String> skills;
   // Palette slot, 0 .. setColorCount - 1; the view maps it to a color.
   final int color;
 
-  bool has(String skill) => skills.contains(skill);
+  late final Set<String> _members = skills.toSet();
+
+  bool has(String skill) => _members.contains(skill);
 }
 
 class CollectionsSnapshot {

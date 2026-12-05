@@ -163,6 +163,18 @@ class ProjectSetRow {
   final List<String> globalFor;
 }
 
+final _rowsCache =
+    Expando<
+      ({
+        LibrarySnapshot library,
+        CollectionsSnapshot collections,
+        Map<String, GitSourceRecord> gitSources,
+        Agent? agent,
+        String? previewName,
+        List<SkillRow> rows,
+      })
+    >();
+
 extension CabinetRows on CabinetController {
   bool get searching => search.trim().isNotEmpty;
 
@@ -184,9 +196,29 @@ extension CabinetRows on CabinetController {
     );
   }
 
+  // Built once per change of what it is made of: the views ask for it
+  // several times per frame.
   List<SkillRow> get _allRows {
     final agent = selectedAgent;
-    return [for (final skill in library.skills) _row(skill, agent)];
+    final cached = _rowsCache[this];
+    if (cached != null &&
+        identical(cached.library, library) &&
+        identical(cached.collections, collections) &&
+        identical(cached.gitSources, gitSources) &&
+        identical(cached.agent, agent) &&
+        cached.previewName == previewName) {
+      return cached.rows;
+    }
+    final rows = List<SkillRow>.unmodifiable([for (final skill in library.skills) _row(skill, agent)]);
+    _rowsCache[this] = (
+      library: library,
+      collections: collections,
+      gitSources: gitSources,
+      agent: agent,
+      previewName: previewName,
+      rows: rows,
+    );
+    return rows;
   }
 
   // Every matching skill in the "All" view, the members in a set view.

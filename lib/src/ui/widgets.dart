@@ -455,6 +455,7 @@ class ProjectAvatar extends StatelessWidget {
     final logo = icon;
     final Widget tile;
     if (logo != null) {
+      final pixels = (size * MediaQuery.devicePixelRatioOf(context)).ceil();
       tile = Container(
         width: size,
         height: size,
@@ -472,8 +473,9 @@ class ProjectAvatar extends StatelessWidget {
                 semanticsLabel: name,
                 errorBuilder: (context, _, _) => _initial(context, radius),
               )
-            : Image.file(
-                File(logo),
+            : Image(
+                // Decoded at the size it is shown, not the file's.
+                image: ResizeImage(FileImage(File(logo)), width: pixels, height: pixels, policy: ResizeImagePolicy.fit),
                 filterQuality: FilterQuality.medium,
                 fit: BoxFit.contain,
                 semanticLabel: name,

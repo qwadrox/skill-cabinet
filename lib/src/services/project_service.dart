@@ -33,8 +33,9 @@ class ProjectService {
   final CabinetPaths paths;
 
   // Found projects, plus every folder in `extra` that exists, most recently
-  // active first.
-  List<ProjectInfo> discover(List<String> extra) {
+  // active first. [iconCache] keeps each repository's found icon until
+  // its Git index changes; it is updated in place.
+  List<ProjectInfo> discover(List<String> extra, {Map<String, (int, String?)>? iconCache}) {
     final names = <String, String>{};
     final sources = <String, List<String>>{};
     // Last time an agent worked there, where it says.
@@ -79,7 +80,7 @@ class ProjectService {
           name: names[e.key] ?? p.basename(e.key),
           display: paths.tilde(e.key),
           sources: e.value,
-          icon: picked != null ? _displayable(picked) : _icon(e.key),
+          icon: picked != null ? _displayable(picked) : _cachedIcon(e.key, iconCache),
           iconChosen: picked != null,
           activity: _latest(_activity(e.key), used[e.key]),
         ),
@@ -289,6 +290,17 @@ class ProjectService {
       }
     }
     return best == null ? null : _displayable(p.join(root, best));
+  }
+
+  String? _cachedIcon(String root, Map<String, (int, String?)>? cache) {
+    if (cache == null) return _icon(root);
+    final index = File(p.join(root, '.git', 'index'));
+    if (!index.existsSync()) return _icon(root);
+    final stamp = index.lastModifiedSync().millisecondsSinceEpoch;
+    if (cache[root] case (final known, final icon) when known == stamp) return icon;
+    final icon = _icon(root);
+    cache[root] = (stamp, icon);
+    return icon;
   }
 
   // ICO is not among the formats Flutter promises to decode, so it is

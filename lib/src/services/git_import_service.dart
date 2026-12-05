@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -21,6 +22,41 @@ class GitImportException implements Exception {
   String toString() => message;
 }
 
+// What an update check found, before it is saved: the records as checked,
+// and the skills each cloned repository holds (by sourceUrl\0ref).
+class GitUpdateCheck {
+  const GitUpdateCheck({this.checked = const {}, this.observed = const {}, this.repositories = 0, this.failures = 0});
+
+  final Map<String, GitSourceRecord> checked;
+  final Map<String, List<GitDiscoveredSkill>> observed;
+  final int repositories;
+  final int failures;
+}
+
+// Fresh checkouts for an update, waiting to be installed.
+class GitUpdateDownload {
+  const GitUpdateDownload({this.checkouts = const [], this.failures = const {}});
+
+  final List<GitUpdateCheckout> checkouts;
+  final Map<String, String> failures;
+}
+
+class GitUpdateCheckout {
+  const GitUpdateCheckout({
+    required this.sourceUrl,
+    required this.ref,
+    required this.path,
+    required this.revision,
+    required this.names,
+  });
+
+  final String sourceUrl;
+  final String ref;
+  final String path;
+  final String revision;
+  final List<String> names;
+}
+
 // A shallow checkout is the remote adapter: discovery and import work for any
 // ordinary Git server and need no host-specific API or token.
 class GitImportService {
@@ -37,7 +73,7 @@ class GitImportService {
     final session = Directory.systemTemp.createTempSync(_tempPrefix);
     final checkout = p.join(session.path, 'repository');
     try {
-      final clone = await Process.run(_git, [
+      final clone = await _runGit([
         '-c',
         'http.lowSpeedLimit=1000',
         '-c',
@@ -49,7 +85,7 @@ class GitImportService {
         '--',
         sourceUrl,
         checkout,
-      ], environment: _gitEnvironment);
+      ], timeout: const Duration(minutes: 3));
       if (clone.exitCode != 0) throw GitImportException(_cloneError(clone.stderr));
 
       final revision = _gitValue(checkout, ['rev-parse', 'HEAD']);
@@ -331,80 +367,141 @@ class GitImportService {
   // Checks each unique repository/ref once. Git handles authentication through
   // the user's existing SSH agent or credential helper; no provider API or
   // token is involved.
-  Future<GitUpdateCheckResult> checkForUpdates({bool force = false}) async {
-    final records = _readSources();
-    if (records.isEmpty) return const GitUpdateCheckResult(records: {}, checked: 0, updates: 0);
+  Future<GitUpdateCheckResult> checkForUpdates({bool force = false}) async =>
+      saveUpdateCheck(await fetchUpdateCheck(force: force));
 
+  // The network half of a check: reads the cabinet but writes nothing, so
+  // it runs outside the backend's queue. A remote whose ref has not moved
+  // is not cloned again; a forced check always clones, to compare local
+  // edits.
+  Future<GitUpdateCheck> fetchUpdateCheck({bool force = false}) async {
+    final records = _readSources();
     final repositories = _readRepositories();
     final now = DateTime.now().toUtc();
     final groups = <String, List<String>>{};
     for (final entry in records.entries) {
       final source = entry.value;
-      if (!force &&
-          repositories.containsKey('${source.sourceUrl}\u0000${source.ref}') &&
-          source.hasContentChanges != null &&
-          // A failed check is retried at once rather than kept for a day.
-          source.lastCheckError == null &&
-          source.lastCheckedAt != null &&
-          now.difference(source.lastCheckedAt!.toUtc()) < const Duration(hours: 24)) {
-        continue;
-      }
-      groups.putIfAbsent('${source.sourceUrl}\u0000${source.ref}', () => []).add(entry.key);
-    }
-    if (groups.isEmpty) {
-      return GitUpdateCheckResult(
-        records: records,
-        checked: 0,
-        repositories: repositories.values.toList(),
-        updates: records.values.where((record) => record.state == GitTrackingState.updateAvailable).length,
-      );
+      final key = '${source.sourceUrl}\u0000${source.ref}';
+      if (!force && _checkedRecently(source, repositories.containsKey(key), now)) continue;
+      groups.putIfAbsent(key, () => []).add(entry.key);
     }
 
+    final checked = <String, GitSourceRecord>{};
+    final observed = <String, List<GitDiscoveredSkill>>{};
     var failures = 0;
-    final updated = <String, GitSourceRecord>{...records};
-    for (final names in groups.values) {
+    final keys = groups.keys.toList();
+    await _eachLimited(keys.length, (index) async {
+      final key = keys[index];
+      final names = groups[key]!;
       final source = records[names.first]!;
+      final unchanged =
+          !force &&
+          source.remoteRevision != null &&
+          repositories.containsKey(key) &&
+          names.every((name) {
+            final record = records[name]!;
+            return record.remoteRevision == source.remoteRevision &&
+                record.hasContentChanges != null &&
+                record.lastCheckError == null;
+          });
+      if (unchanged) {
+        try {
+          if (await _remoteRevision(source) == source.remoteRevision) {
+            for (final name in names) {
+              checked[name] = records[name]!.withCheck(checkedAt: now);
+            }
+            return;
+          }
+        } catch (error) {
+          failures++;
+          for (final name in names) {
+            checked[name] = records[name]!.withCheck(checkedAt: now, error: error.toString());
+          }
+          return;
+        }
+      }
+
       final session = Directory.systemTemp.createTempSync(_tempPrefix);
       final checkout = p.join(session.path, 'repository');
       var failed = false;
       try {
         await _cloneSource(source, checkout);
         final revision = _gitValue(checkout, ['rev-parse', 'HEAD']);
-        _observeCheckout(repositories, source, checkout, records);
+        observed[key] = _skillsIn(checkout, source.sourceUrl);
         for (final name in names) {
           final record = records[name]!;
           try {
             final (local, incoming) = _snapshotUpdate(name, record, checkout, session.path);
-            updated[name] = record.withCheck(
+            checked[name] = record.withCheck(
               checkedAt: now,
               remote: revision,
               contentChanges: !_matchingFiles(local, incoming),
             );
           } catch (error) {
             failed = true;
-            updated[name] = record.withCheck(checkedAt: now, remote: revision, error: error.toString());
+            checked[name] = record.withCheck(checkedAt: now, remote: revision, error: error.toString());
           }
         }
       } catch (error) {
         failed = true;
         for (final name in names) {
-          updated[name] = records[name]!.withCheck(checkedAt: now, error: error.toString());
+          checked[name] = records[name]!.withCheck(checkedAt: now, error: error.toString());
         }
       } finally {
         if (session.existsSync()) session.deleteSync(recursive: true);
       }
       if (failed) failures++;
+    });
+    return GitUpdateCheck(checked: checked, observed: observed, repositories: groups.length, failures: failures);
+  }
+
+  // A repository is checked once a day. One that could not be checked is
+  // tried again after a while, not on every load.
+  static bool _checkedRecently(GitSourceRecord source, bool observed, DateTime now) {
+    final checkedAt = source.lastCheckedAt;
+    if (checkedAt == null) return false;
+    final age = now.difference(checkedAt.toUtc());
+    if (source.lastCheckError != null) return age < const Duration(minutes: 15);
+    return observed && source.hasContentChanges != null && age < const Duration(hours: 24);
+  }
+
+  // The quick half of a check, run in the backend's queue: merges the
+  // results into the state files as they are now, so an edit made while
+  // the check was out is kept. A record that was updated, re-imported or
+  // removed meanwhile keeps its own state.
+  GitUpdateCheckResult saveUpdateCheck(GitUpdateCheck check) {
+    final records = _readSources();
+    final repositories = _readRepositories();
+    if (check.repositories > 0) {
+      for (final entry in check.checked.entries) {
+        final current = records[entry.key];
+        if (current != null && _sameTracking(current, entry.value)) records[entry.key] = entry.value;
+      }
+      for (final entry in check.observed.entries) {
+        final source = records.values
+            .where((record) => '${record.sourceUrl}\u0000${record.ref}' == entry.key)
+            .firstOrNull;
+        if (source == null) continue;
+        _observeRepository(repositories, source.sourceUrl, source.ref, entry.value, records);
+      }
+      _writeSources(records);
+      _writeRepositories(repositories);
     }
-    _writeSources(updated);
-    _writeRepositories(repositories);
     return GitUpdateCheckResult(
-      records: updated,
-      checked: groups.length,
+      records: records,
+      checked: check.repositories,
       repositories: repositories.values.toList(),
-      updates: updated.values.where((record) => record.state == GitTrackingState.updateAvailable).length,
-      failures: failures,
+      updates: records.values.where((record) => record.state == GitTrackingState.updateAvailable).length,
+      failures: check.failures,
     );
   }
+
+  static bool _sameTracking(GitSourceRecord a, GitSourceRecord b) =>
+      a.sourceUrl == b.sourceUrl &&
+      a.ref == b.ref &&
+      a.repositoryPath == b.repositoryPath &&
+      a.revision == b.revision &&
+      a.upstreamName == b.upstreamName;
 
   // Review compares snapshots of the actual local folder and incoming folder.
   // All temporary data is removed before returning; the cabinet is never edited.
@@ -529,7 +626,7 @@ class GitImportService {
   }
 
   Future<void> _cloneSource(GitSourceRecord source, String checkout) async {
-    final result = await Process.run(_git, [
+    final result = await _runGit([
       '-c',
       'http.lowSpeedLimit=1000',
       '-c',
@@ -542,8 +639,56 @@ class GitImportService {
       '--',
       source.sourceUrl,
       checkout,
-    ], environment: _gitEnvironment).timeout(const Duration(seconds: 90));
+    ]);
     if (result.exitCode != 0) throw GitImportException(_cloneError(result.stderr));
+  }
+
+  // The commit the tracked ref points at on the remote, without cloning;
+  // null when the listing does not name it plainly.
+  Future<String?> _remoteRevision(GitSourceRecord source) async {
+    final result = await _runGit(['ls-remote', source.sourceUrl, source.ref], timeout: const Duration(seconds: 30));
+    if (result.exitCode != 0) throw GitImportException(_cloneError(result.stderr));
+    final refs = <String, String>{};
+    for (final line in result.stdout.toString().split('\n')) {
+      final parts = line.trim().split('\t');
+      if (parts.length == 2) refs[parts[1]] = parts[0];
+    }
+    final ref = source.ref;
+    if (ref == 'HEAD') return refs['HEAD'];
+    return refs['refs/heads/$ref'] ?? refs['refs/tags/$ref^{}'] ?? refs['refs/tags/$ref'];
+  }
+
+  // A remote that stops answering is stopped with its git, not left
+  // running in the background after the timeout.
+  static Future<ProcessResult> _runGit(List<String> arguments, {Duration timeout = const Duration(seconds: 90)}) async {
+    final process = await Process.start(_git, arguments, environment: _gitEnvironment);
+    final stdout = process.stdout.transform(const Utf8Decoder(allowMalformed: true)).join();
+    final stderr = process.stderr.transform(const Utf8Decoder(allowMalformed: true)).join();
+    try {
+      final exitCode = await process.exitCode.timeout(timeout);
+      return ProcessResult(process.pid, exitCode, await stdout, await stderr);
+    } on TimeoutException {
+      process.kill();
+      await process.exitCode.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () {
+          process.kill(ProcessSignal.sigkill);
+          return -1;
+        },
+      );
+      throw const GitImportException('The Git server took too long to answer. Try again later.');
+    }
+  }
+
+  static Future<void> _eachLimited(int count, Future<void> Function(int index) action, {int width = 4}) async {
+    var next = 0;
+    Future<void> worker() async {
+      while (next < count) {
+        await action(next++);
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < width; i++) worker()]);
   }
 
   // Replaces selected tracked skills from fresh shallow checkouts. Skills
@@ -552,64 +697,103 @@ class GitImportService {
   Future<GitUpdateApplyResult> applyUpdates(
     Iterable<String> skillNames, {
     Map<String, String> reviewedRevisions = const {},
-  }) async {
-    final records = _readSources();
-    final selected = skillNames.toSet().where(records.containsKey).toList();
-    if (selected.isEmpty) return GitUpdateApplyResult(records: records);
+  }) async => installUpdates(await downloadUpdates(skillNames), reviewedRevisions: reviewedRevisions);
 
+  // The network half of an update: clones into temporary folders and
+  // writes nothing else, so it runs outside the backend's queue.
+  Future<GitUpdateDownload> downloadUpdates(Iterable<String> skillNames) async {
+    final records = _readSources();
     final groups = <String, List<String>>{};
-    for (final name in selected) {
+    for (final name in skillNames.toSet().where(records.containsKey)) {
       final source = records[name]!;
       groups.putIfAbsent('${source.sourceUrl}\u0000${source.ref}', () => []).add(name);
     }
-
-    final repositories = _readRepositories();
-    final updated = <String>[];
+    final names = groups.values.toList();
+    final checkouts = List<GitUpdateCheckout?>.filled(names.length, null);
     final failures = <String, String>{};
-    final nextRecords = <String, GitSourceRecord>{...records};
-    for (final names in groups.values) {
-      final source = records[names.first]!;
+    await _eachLimited(names.length, (index) async {
+      final source = records[names[index].first]!;
       final session = Directory.systemTemp.createTempSync(_tempPrefix);
       final checkout = p.join(session.path, 'repository');
       try {
         await _cloneSource(source, checkout);
-        final revision = _gitValue(checkout, ['rev-parse', 'HEAD']);
-        _observeCheckout(repositories, source, checkout, records);
-        final staging = Directory(p.join(session.path, 'selected'))..createSync();
+        checkouts[index] = GitUpdateCheckout(
+          sourceUrl: source.sourceUrl,
+          ref: source.ref,
+          path: checkout,
+          revision: _gitValue(checkout, ['rev-parse', 'HEAD']),
+          names: names[index],
+        );
+      } catch (error) {
+        if (session.existsSync()) session.deleteSync(recursive: true);
+        for (final name in names[index]) {
+          failures[name] = error.toString();
+        }
+      }
+    });
+    return GitUpdateDownload(checkouts: checkouts.nonNulls.toList(), failures: failures);
+  }
 
-        for (final name in names) {
-          final record = records[name]!;
-          try {
-            final reviewed = reviewedRevisions[name];
-            if (reviewed != null && reviewed != revision) {
-              throw const GitImportException('The remote changed since review. Review the changes again.');
+  // The store half, run in the backend's queue against the records as they
+  // are now. Removes the download's checkouts.
+  GitUpdateApplyResult installUpdates(GitUpdateDownload download, {Map<String, String> reviewedRevisions = const {}}) {
+    final records = _readSources();
+    final updated = <String>[];
+    final failures = <String, String>{...download.failures};
+    final nextRecords = <String, GitSourceRecord>{...records};
+    try {
+      if (download.checkouts.isEmpty && failures.isEmpty) return GitUpdateApplyResult(records: records);
+      final repositories = _readRepositories();
+      for (final fetched in download.checkouts) {
+        final checkout = fetched.path;
+        try {
+          final tracked = records.values
+              .where((record) => record.sourceUrl == fetched.sourceUrl && record.ref == fetched.ref)
+              .firstOrNull;
+          if (tracked != null) _observeCheckout(repositories, tracked, checkout, records);
+          final staging = Directory(p.join(p.dirname(checkout), 'selected'))..createSync();
+
+          for (final name in fetched.names) {
+            try {
+              final record = records[name];
+              if (record == null || record.sourceUrl != fetched.sourceUrl || record.ref != fetched.ref) {
+                throw const GitImportException('This skill is no longer Git-tracked');
+              }
+              final reviewed = reviewedRevisions[name];
+              if (reviewed != null && reviewed != fetched.revision) {
+                throw const GitImportException('The remote changed since review. Review the changes again.');
+              }
+              final skill = _trackedSkill(checkout, record);
+              final staged = p.join(staging.path, name);
+              _copyTreeSafe(skill, staged);
+              _rewriteFor(staged, record, records);
+              _replaceInStore(name, staged);
+              nextRecords[name] = record.withRevision(fetched.revision, updatedAt: DateTime.now().toUtc());
+              updated.add(name);
+            } catch (error) {
+              failures[name] = error.toString();
             }
-            final skill = _trackedSkill(checkout, record);
-            final staged = p.join(staging.path, name);
-            _copyTreeSafe(skill, staged);
-            _rewriteFor(staged, record, records);
-            _replaceInStore(name, staged);
-            nextRecords[name] = record.withRevision(revision, updatedAt: DateTime.now().toUtc());
-            updated.add(name);
-          } catch (error) {
+          }
+        } catch (error) {
+          for (final name in fetched.names) {
             failures[name] = error.toString();
           }
         }
-      } catch (error) {
-        for (final name in names) {
-          failures[name] = error.toString();
+      }
+      if (updated.isNotEmpty) _writeSources(nextRecords);
+      _writeRepositories(repositories);
+      return GitUpdateApplyResult(records: nextRecords, updated: updated, failures: failures);
+    } finally {
+      for (final fetched in download.checkouts) {
+        final session = Directory(p.dirname(fetched.path));
+        if (p.basename(session.path).startsWith(_tempPrefix) && session.existsSync()) {
+          session.deleteSync(recursive: true);
         }
-      } finally {
-        if (session.existsSync()) session.deleteSync(recursive: true);
       }
     }
-
-    if (updated.isNotEmpty) _writeSources(nextRecords);
-    _writeRepositories(repositories);
-    return GitUpdateApplyResult(records: nextRecords, updated: updated, failures: failures);
   }
 
-  Map<String, String> get _gitEnvironment => {...Platform.environment, 'GIT_TERMINAL_PROMPT': '0'};
+  static Map<String, String> get _gitEnvironment => {...Platform.environment, 'GIT_TERMINAL_PROMPT': '0'};
 
   String validateRemoteUrl(String raw) {
     final value = raw.trim();
@@ -834,17 +1018,16 @@ class GitImportService {
     GitSourceRecord source,
     String checkout,
     Map<String, GitSourceRecord> records,
-  ) {
-    final skills = [
-      for (final path in findSkillDirs(checkout, limit: maxCandidates))
-        GitDiscoveredSkill(
-          name: p.equals(path, checkout) ? _repositoryName(source.sourceUrl) : p.basename(path),
-          repositoryPath: _repositoryPath(checkout, path),
-          description: _descriptionAt(path),
-        ),
-    ];
-    _observeRepository(repositories, source.sourceUrl, source.ref, skills, records);
-  }
+  ) => _observeRepository(repositories, source.sourceUrl, source.ref, _skillsIn(checkout, source.sourceUrl), records);
+
+  List<GitDiscoveredSkill> _skillsIn(String checkout, String sourceUrl) => [
+    for (final path in findSkillDirs(checkout, limit: maxCandidates))
+      GitDiscoveredSkill(
+        name: p.equals(path, checkout) ? _repositoryName(sourceUrl) : p.basename(path),
+        repositoryPath: _repositoryPath(checkout, path),
+        description: _descriptionAt(path),
+      ),
+  ];
 
   void _observeRepository(
     Map<String, GitRepositoryDiscovery> repositories,

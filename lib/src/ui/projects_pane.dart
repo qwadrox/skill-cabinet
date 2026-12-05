@@ -233,11 +233,11 @@ List<Widget> _overview(BuildContext context, List<ProjectRow> rows, bool searchi
     ),
     if (active.isNotEmpty) ...[
       const SectionLabel('WITH SKILL SETS', padding: EdgeInsets.fromLTRB(4, 6, 4, 8)),
-      _Grid([for (final r in active) _ProjectCard(r)]),
+      _Grid([for (final r in active) _ProjectCard(r, key: ValueKey('project:${r.path}'))]),
     ],
     if (rest.isNotEmpty) ...[
       SectionLabel(active.isEmpty ? 'PROJECTS' : 'OTHER PROJECTS', padding: const EdgeInsets.fromLTRB(4, 16, 4, 8)),
-      _Grid([for (final r in rest) _ProjectCard(r)]),
+      _Grid([for (final r in rest) _ProjectCard(r, key: ValueKey('project:${r.path}'))]),
     ],
     Padding(
       padding: const EdgeInsets.only(top: 14),
@@ -268,14 +268,14 @@ class _Grid extends StatelessWidget {
       return Wrap(
         spacing: gap,
         runSpacing: gap,
-        children: [for (final child in children) SizedBox(width: width, child: child)],
+        children: [for (final child in children) SizedBox(key: child.key, width: width, child: child)],
       );
     },
   );
 }
 
 class _ProjectCard extends StatelessWidget {
-  const _ProjectCard(this.row);
+  const _ProjectCard(this.row, {super.key});
 
   final ProjectRow row;
 

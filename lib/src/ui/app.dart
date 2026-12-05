@@ -152,91 +152,103 @@ class _CabinetShellState extends State<CabinetShell> {
     field.selection = TextSelection(baseOffset: 0, extentOffset: field.text.length);
   }
 
+  // Rebuilt only when what they show changes: every new list is sent to
+  // the system menu bar again.
+  List<PlatformMenuItem> _menus(CabinetController controller) {
+    final inputs = (_canCheckForUpdates, controller.gitSources.isEmpty);
+    if (_menuCache case (final cachedInputs, final menus) when cachedInputs == inputs) return menus;
+    final menus = <PlatformMenuItem>[
+      PlatformMenu(
+        label: 'Skill Cabinet',
+        menus: [
+          PlatformMenuItemGroup(
+            members: [
+              const PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.about),
+              PlatformMenuItem(
+                label: 'Check for App Updates…',
+                onSelected: _canCheckForUpdates ? _checkForAppUpdates : null,
+              ),
+            ],
+          ),
+          PlatformMenuItemGroup(
+            members: [
+              PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.hide),
+              PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.hideOtherApplications),
+              PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.showAllApplications),
+            ],
+          ),
+          PlatformMenuItemGroup(members: [PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.quit)]),
+        ],
+      ),
+      PlatformMenu(
+        label: 'File',
+        menus: [
+          PlatformMenuItemGroup(
+            members: [
+              PlatformMenuItem(
+                label: 'Import Skill Folder…',
+                shortcut: const SingleActivator(LogicalKeyboardKey.keyO, meta: true),
+                onSelected: _pickImport,
+              ),
+              PlatformMenuItem(label: 'Import from Git…', onSelected: _importGit),
+              PlatformMenuItem(label: 'Add Project Folder…', onSelected: _addProject),
+              PlatformMenuItem(label: 'Open Store in Finder', onSelected: controller.openStore),
+            ],
+          ),
+          PlatformMenuItemGroup(
+            members: [PlatformMenuItem(label: 'Backup…', onSelected: () => showBackupSheet(context))],
+          ),
+        ],
+      ),
+      PlatformMenu(
+        label: 'View',
+        menus: [
+          PlatformMenuItemGroup(
+            members: [
+              PlatformMenuItem(
+                label: 'Find',
+                shortcut: const SingleActivator(LogicalKeyboardKey.keyF, meta: true),
+                onSelected: _find,
+              ),
+              PlatformMenuItem(
+                label: 'Refresh',
+                shortcut: const SingleActivator(LogicalKeyboardKey.keyR, meta: true),
+                onSelected: controller.refresh,
+              ),
+              PlatformMenuItem(
+                label: 'Manage Git Updates…',
+                onSelected: controller.gitSources.isEmpty ? null : () => showGitUpdatesSheet(context),
+              ),
+            ],
+          ),
+          const PlatformMenuItemGroup(
+            members: [PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.toggleFullScreen)],
+          ),
+        ],
+      ),
+      PlatformMenu(
+        label: 'Agents',
+        menus: [PlatformMenuItem(label: 'Manage Agents…', onSelected: () => showAgentsSheet(context))],
+      ),
+      const PlatformMenu(
+        label: 'Window',
+        menus: [
+          PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.minimizeWindow),
+          PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.zoomWindow),
+        ],
+      ),
+    ];
+    _menuCache = (inputs, menus);
+    return menus;
+  }
+
+  ((bool, bool), List<PlatformMenuItem>)? _menuCache;
+
   @override
   Widget build(BuildContext context) {
     final controller = CabinetScope.of(context);
     return PlatformMenuBar(
-      menus: [
-        PlatformMenu(
-          label: 'Skill Cabinet',
-          menus: [
-            PlatformMenuItemGroup(
-              members: [
-                const PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.about),
-                PlatformMenuItem(
-                  label: 'Check for App Updates…',
-                  onSelected: _canCheckForUpdates ? _checkForAppUpdates : null,
-                ),
-              ],
-            ),
-            PlatformMenuItemGroup(
-              members: [
-                PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.hide),
-                PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.hideOtherApplications),
-                PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.showAllApplications),
-              ],
-            ),
-            PlatformMenuItemGroup(members: [PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.quit)]),
-          ],
-        ),
-        PlatformMenu(
-          label: 'File',
-          menus: [
-            PlatformMenuItemGroup(
-              members: [
-                PlatformMenuItem(
-                  label: 'Import Skill Folder…',
-                  shortcut: const SingleActivator(LogicalKeyboardKey.keyO, meta: true),
-                  onSelected: _pickImport,
-                ),
-                PlatformMenuItem(label: 'Import from Git…', onSelected: _importGit),
-                PlatformMenuItem(label: 'Add Project Folder…', onSelected: _addProject),
-                PlatformMenuItem(label: 'Open Store in Finder', onSelected: controller.openStore),
-              ],
-            ),
-            PlatformMenuItemGroup(
-              members: [PlatformMenuItem(label: 'Backup…', onSelected: () => showBackupSheet(context))],
-            ),
-          ],
-        ),
-        PlatformMenu(
-          label: 'View',
-          menus: [
-            PlatformMenuItemGroup(
-              members: [
-                PlatformMenuItem(
-                  label: 'Find',
-                  shortcut: const SingleActivator(LogicalKeyboardKey.keyF, meta: true),
-                  onSelected: _find,
-                ),
-                PlatformMenuItem(
-                  label: 'Refresh',
-                  shortcut: const SingleActivator(LogicalKeyboardKey.keyR, meta: true),
-                  onSelected: controller.refresh,
-                ),
-                PlatformMenuItem(
-                  label: 'Manage Git Updates…',
-                  onSelected: controller.gitSources.isEmpty ? null : () => showGitUpdatesSheet(context),
-                ),
-              ],
-            ),
-            const PlatformMenuItemGroup(
-              members: [PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.toggleFullScreen)],
-            ),
-          ],
-        ),
-        PlatformMenu(
-          label: 'Agents',
-          menus: [PlatformMenuItem(label: 'Manage Agents…', onSelected: () => showAgentsSheet(context))],
-        ),
-        const PlatformMenu(
-          label: 'Window',
-          menus: [
-            PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.minimizeWindow),
-            PlatformProvidedMenuItem(type: PlatformProvidedMenuItemType.zoomWindow),
-          ],
-        ),
-      ],
+      menus: _menus(controller),
       child: DropTarget(
         onDragEntered: (_) => setState(() => _dragging = true),
         onDragExited: (_) => setState(() => _dragging = false),

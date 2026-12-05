@@ -7,7 +7,7 @@ import 'notice.dart';
 
 // An agent the user added.
 class Agent {
-  const Agent({
+  Agent({
     required this.key,
     required this.label,
     required this.path,
@@ -37,8 +37,11 @@ class Agent {
   final List<String> sets;
   final List<String> skills;
 
-  bool hasSet(String name) => sets.contains(name);
-  bool hasSkill(String name) => skills.contains(name);
+  late final Set<String> _sets = sets.toSet();
+  late final Set<String> _skills = skills.toSet();
+
+  bool hasSet(String name) => _sets.contains(name);
+  bool hasSkill(String name) => _skills.contains(name);
 
   Agent copyWith({List<String>? sets, List<String>? skills}) => Agent(
     key: key,

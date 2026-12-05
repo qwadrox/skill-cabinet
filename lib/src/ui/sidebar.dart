@@ -211,6 +211,7 @@ class _SidebarList extends StatelessWidget {
           ),
         for (final row in sets)
           _SidebarItem(
+            key: ValueKey('set:${row.set.name}'),
             selected: row.current,
             onPressed: () => controller.selectSet(row.set.name),
             onSecondaryTap: (position) => showContextMenu(
@@ -265,6 +266,7 @@ class _SidebarList extends StatelessWidget {
           const SectionLabel('PROJECTS', padding: EdgeInsets.fromLTRB(8, 16, 8, 4)),
           for (final project in projects)
             _SidebarItem(
+              key: ValueKey('project:${project.path}'),
               selected: project.path == selectedProject,
               onPressed: () => controller.selectProject(project.path),
               leading: ProjectAvatar(icon: project.icon, name: project.name, size: 16, dimmed: !project.exists),
@@ -285,6 +287,7 @@ class _SidebarList extends StatelessWidget {
 // Finder-style source list row: a neutral pill marks the selection.
 class _SidebarItem extends StatelessWidget {
   const _SidebarItem({
+    super.key,
     required this.selected,
     required this.onPressed,
     required this.leading,

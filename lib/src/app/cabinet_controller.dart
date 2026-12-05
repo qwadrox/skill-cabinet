@@ -102,28 +102,44 @@ class CabinetController extends ChangeNotifier {
   // ---- loading ----------------------------------------------------------------
 
   // One load at a time: a focus while loading joins the running one.
-  Future<void> load() => _loading ??= _load().whenComplete(() {
+  Future<void> load() => _start(full: true);
+
+  Future<void> _start({required bool full}) => _loading ??= _load(full: full).whenComplete(() {
     _loading = null;
     _loadedAt = DateTime.now();
   });
 
   Future<void>? _loading;
   DateTime? _loadedAt;
+  DateTime? _projectsAt;
 
-  Future<void> _load() async {
+  // A focus load reads only what is likely to change outside the app:
+  // the store, the sets and the agents' folders. Projects are looked for
+  // again while they are shown, or once the last look is old.
+  Future<void> _load({required bool full}) async {
+    final first = !loaded;
+    final before = _stateKey;
+    final projectsAt = _projectsAt;
+    final discover =
+        full || inProjects || projectsAt == null || DateTime.now().difference(projectsAt) > const Duration(minutes: 5);
     try {
       await Future.wait([
-        _backend.scan().then(_libraryLoaded),
-        _backend.gitSources().then(_gitSourcesLoaded),
-        _backend.gitRepositories().then(_gitRepositoriesLoaded),
-        _backend.listSets().then(_collectionsLoaded),
-        _backend.sync().then(_deploymentLoaded).then((_) => _discoverProjects()),
-        _backend.backupStatus().then(_backupLoaded),
+        _backend.scan().then((s) => _libraryLoaded(s, backup: false)),
+        if (full) _backend.gitSources().then((s) => _gitSourcesLoaded(s, backup: false)),
+        if (full) _backend.gitRepositories().then((r) => _gitRepositoriesLoaded(r, backup: false)),
+        _backend.listSets().then((s) => _collectionsLoaded(s, backup: false)),
+        _backend.sync().then((s) => _deploymentLoaded(s, backup: false)).then((_) {
+          if (discover) return _discoverProjects();
+        }),
+        if (full) _backend.backupStatus().then(_backupLoaded),
         if (previewName != null) _backend.preview(previewName!).then(_previewLoaded),
       ]);
     } catch (e) {
       _failed(e);
     }
+    // A change left when the app quit is backed up by the launch's load;
+    // later loads back up only what changed outside meanwhile.
+    if (first || _stateKey != before) _backupSoon();
     loaded = true;
     notifyListeners();
     // Each repository is checked at most once a day; this only asks.
@@ -136,8 +152,17 @@ class CabinetController extends ChangeNotifier {
   Future<void> refreshOnFocus() async {
     final last = _loadedAt;
     if (!loaded || (last != null && DateTime.now().difference(last) < focusRefreshInterval)) return;
-    await load();
+    await _start(full: false);
   }
+
+  // What the backup holds, as far as the loaded slices show it.
+  String get _stateKey => [
+    for (final skill in library.skills) '${skill.name}\u0001${skill.description}',
+    for (final set in collections.sets) '${set.name}\u0001${set.color}\u0001${set.skills.join('\u0001')}',
+    for (final agent in deployment.agents)
+      '${agent.key}\u0001${agent.dir}\u0001${agent.enabled}\u0001${agent.sets.join('\u0001')}\u0002${agent.skills.join('\u0001')}',
+    for (final project in deployment.projects) '${project.path}\u0001${project.sets.join('\u0001')}',
+  ].join('\u0000');
 
   Duration focusRefreshInterval = const Duration(seconds: 10);
 
@@ -148,9 +173,9 @@ class CabinetController extends ChangeNotifier {
     return load();
   }
 
-  void _libraryLoaded(LibrarySnapshot snapshot) {
+  void _libraryLoaded(LibrarySnapshot snapshot, {bool backup = true}) {
     library = snapshot;
-    _backupSoon();
+    if (backup) _backupSoon();
     // The previewed skill left the store: close the preview.
     if (previewName != null && !snapshot.has(previewName!)) {
       previewName = null;
@@ -160,32 +185,32 @@ class CabinetController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _collectionsLoaded(CollectionsSnapshot snapshot) {
+  void _collectionsLoaded(CollectionsSnapshot snapshot, {bool backup = true}) {
     collections = snapshot;
-    _backupSoon();
+    if (backup) _backupSoon();
     if (_selectedSet != null && snapshot.named(_selectedSet!) == null) _selectedSet = null;
     expandedSets.retainWhere((name) => snapshot.named(name) != null);
     _noticed(snapshot.notice);
     notifyListeners();
   }
 
-  void _gitSourcesLoaded(Map<String, GitSourceRecord> sources) {
+  void _gitSourcesLoaded(Map<String, GitSourceRecord> sources, {bool backup = true}) {
     gitSources = sources;
-    _backupSoon();
+    if (backup) _backupSoon();
     notifyListeners();
   }
 
-  void _gitRepositoriesLoaded(List<GitRepositoryDiscovery> repositories) {
+  void _gitRepositoriesLoaded(List<GitRepositoryDiscovery> repositories, {bool backup = true}) {
     gitRepositories = repositories;
-    _backupSoon();
+    if (backup) _backupSoon();
     notifyListeners();
   }
 
-  void _deploymentLoaded(DeploymentSnapshot snapshot) {
+  void _deploymentLoaded(DeploymentSnapshot snapshot, {bool backup = true}) {
     // Removing the selected agent selects the one that takes its place.
     final before = deployment.agents.indexWhere((a) => a.key == _selectedAgent);
     deployment = snapshot;
-    _backupSoon();
+    if (backup) _backupSoon();
     if (snapshot.agent(_selectedAgent ?? '') == null) {
       final agents = snapshot.agents;
       _selectedAgent = agents.isEmpty ? null : agents[before.clamp(0, agents.length - 1)].key;
@@ -196,6 +221,7 @@ class CabinetController extends ChangeNotifier {
 
   Future<void> _discoverProjects() async {
     discoveredProjects = await _backend.discoverProjects([for (final p in deployment.projects) p.path]);
+    _projectsAt = DateTime.now();
     notifyListeners();
   }
 
@@ -305,7 +331,17 @@ class CabinetController extends ChangeNotifier {
     previewName = name;
     preview = null;
     notifyListeners();
-    _backend.preview(name).then(_previewLoaded, onError: _failed);
+    _backend
+        .preview(name)
+        .then(
+          _previewLoaded,
+          onError: (Object e) {
+            // A failed read must not leave the pane loading for good.
+            if (previewName != name) return;
+            preview = SkillPreview(name: name, found: false, problem: '$e');
+            notifyListeners();
+          },
+        );
   }
 
   void closePreview() {
@@ -401,7 +437,7 @@ class CabinetController extends ChangeNotifier {
     try {
       final result = await _backend.checkGitUpdates(force: force);
       gitSources = result.records;
-      _gitRepositoriesLoaded(result.repositories);
+      _gitRepositoriesLoaded(result.repositories, backup: result.checked > 0);
       if (!quiet || result.updates > 0 || newGitSkills > 0 || result.failures > 0) {
         notice = _gitCheckNotice(result.updates, result.failures);
       }
@@ -736,9 +772,10 @@ class CabinetController extends ChangeNotifier {
   // ---- backup -----------------------------------------------------------------
 
   // Every change lands in the cabinet's state files, and every one of those
-  // passes through a *Loaded handler, which calls this. The backup point is
-  // made once things settle; a change left when the app quits is picked up
-  // by the next launch's load.
+  // passes through a *Loaded handler, which calls this (a load calls it
+  // once, and only when what it read differs). The backup point is made
+  // once things settle; a change left when the app quits is picked up by
+  // the next launch's load.
   void _backupSoon() {
     final delay = autoBackupDelay;
     if (delay == null) return;

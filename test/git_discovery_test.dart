@@ -238,15 +238,64 @@ void main() {
     expect((await service.checkForUpdates(force: true)).repositories, isEmpty);
   });
 
-  test('a failed check is retried instead of kept for a day', () async {
+  test('a failed check is retried after a while, not on every load', () async {
     await importReviewer();
     await service.checkForUpdates(force: true);
     final record = GitImportService(paths).sources()['reviewer']!;
-    writeJsonAtomic(paths.gitSourcesFile, {
-      'reviewer': record.withCheck(checkedAt: DateTime.now().toUtc(), error: 'Old failure').toJson(),
+    void failedAt(DateTime at) => writeJsonAtomic(paths.gitSourcesFile, {
+      'reviewer': record.withCheck(checkedAt: at, error: 'Old failure').toJson(),
     });
+    failedAt(DateTime.now().toUtc());
+    expect((await GitImportService(paths).checkForUpdates()).checked, 0);
+    failedAt(DateTime.now().toUtc().subtract(const Duration(minutes: 16)));
     final result = await GitImportService(paths).checkForUpdates();
     expect(result.checked, 1);
     expect(result.records['reviewer']!.lastCheckError, isNull);
+  });
+
+  test('a day-old check of a remote that has not moved only asks for its revision', () async {
+    await importReviewer();
+    await service.checkForUpdates(force: true);
+    final record = GitImportService(paths).sources()['reviewer']!;
+    final dayOld = DateTime.now().toUtc().subtract(const Duration(days: 2));
+    writeJsonAtomic(paths.gitSourcesFile, {'reviewer': record.withCheck(checkedAt: dayOld).toJson()});
+    // A new folder upstream would show as pending had it been cloned; a
+    // commit is needed for that, so this one stays out of the history.
+    skill('uncommitted');
+    final quick = await service.checkForUpdates();
+    expect(quick.checked, 1);
+    expect(quick.records['reviewer']!.lastCheckedAt!.isAfter(dayOld), isTrue);
+    expect(quick.records['reviewer']!.state, GitTrackingState.upToDate);
+
+    commit();
+    writeJsonAtomic(paths.gitSourcesFile, {'reviewer': record.withCheck(checkedAt: dayOld).toJson()});
+    await service.checkForUpdates();
+    expect(pending(), ['skills/uncommitted'], reason: 'the remote moved, so it was cloned');
+  });
+
+  test('a check saved after an update keeps the update', () async {
+    await importReviewer();
+    await service.checkForUpdates(force: true);
+    skill('reviewer', description: 'Changed upstream.');
+    commit();
+    final check = await service.fetchUpdateCheck(force: true);
+    expect(check.checked['reviewer']!.state, GitTrackingState.updateAvailable);
+    // An update lands while the check is still out.
+    final applied = await service.applyUpdates(['reviewer']);
+    expect(applied.updated, ['reviewer']);
+    final saved = service.saveUpdateCheck(check);
+    expect(saved.records['reviewer']!.revision, git(['rev-parse', 'HEAD']));
+    expect(saved.records['reviewer']!.state, GitTrackingState.upToDate);
+    expect(service.sources()['reviewer']!.state, GitTrackingState.upToDate);
+  });
+
+  test('a check saved after a skill was untracked does not bring it back', () async {
+    await importReviewer();
+    final check = await service.fetchUpdateCheck(force: true);
+    service.removeSource('reviewer');
+    final saved = service.saveUpdateCheck(check);
+    expect(saved.records, isEmpty);
+    expect(service.sources(), isEmpty);
+    expect(service.repositories(), isEmpty);
   });
 }
