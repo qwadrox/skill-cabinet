@@ -582,6 +582,27 @@ class CabinetController extends ChangeNotifier {
   // Links in a previewed SKILL.md.
   Future<void> openUrl(String url) => _open([url]);
 
+  // A relative link in a skill's SKILL.md (references/forms.md), resolved
+  // against the skill's folder. Only paths inside the store are followed;
+  // a folder opens in Finder, a file in its default app, except anything
+  // that would run (an app, a script) which is only shown in Finder.
+  Future<void> openSkillLink(String name, String href) async {
+    final target = skillLinkPath(library.rootPath, name, href);
+    if (target == null) return;
+    final type = FileSystemEntity.typeSync(target);
+    if (type == FileSystemEntityType.notFound) {
+      _failed('$href does not exist in $name');
+      return;
+    }
+    final runnable = _runnableExtensions.contains(p.extension(target).toLowerCase());
+    await _open([if (runnable) '-R', target]);
+  }
+
+  static const _runnableExtensions = {
+    '.app', '.command', '.tool', '.terminal', '.sh', '.zsh', '.bash', '.workflow', '.scpt', '.applescript', //
+    '.pkg', '.mpkg', '.dmg', '.jar', '.prefpane', '.webloc', '.inetloc', '.fileloc',
+  };
+
   Future<void> _open(List<String> args) async {
     final result = await Process.run('/usr/bin/open', args);
     if (result.exitCode != 0) _failed('could not open ${args.last}: ${result.stderr}'.trim());
@@ -896,4 +917,24 @@ class GitPreviewOutcome {
 
   final GitImportPreview? preview;
   final String? error;
+}
+
+// The file a relative markdown link in a skill's SKILL.md points at, or
+// null for anchors (#section) and paths that leave the store. A query or
+// fragment is dropped and %-escapes are decoded.
+String? skillLinkPath(String rootPath, String name, String href) {
+  var path = href.trim();
+  if (path.startsWith('<') && path.endsWith('>')) path = path.substring(1, path.length - 1);
+  final cut = path.indexOf(RegExp('[?#]'));
+  if (cut >= 0) path = path.substring(0, cut);
+  if (path.isEmpty) return null;
+  try {
+    path = Uri.decodeComponent(path);
+  } on ArgumentError {
+    // Not an escape after all: keep the text as written.
+  }
+  final root = p.normalize(p.absolute(rootPath));
+  final skillDir = p.join(root, name);
+  final target = p.normalize(p.join(skillDir, path));
+  return p.isWithin(root, target) ? target : null;
 }

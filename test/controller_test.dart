@@ -13,6 +13,21 @@ void writeSkill(String dir, String name, {String description = ''}) {
 }
 
 void main() {
+  group('skillLinkPath', () {
+    const root = '/store';
+    test('resolves relative links against the skill folder', () {
+      expect(skillLinkPath(root, 'ui', 'references/forms.md'), '/store/ui/references/forms.md');
+      expect(skillLinkPath(root, 'ui', './references/forms.md#fields'), '/store/ui/references/forms.md');
+      expect(skillLinkPath(root, 'ui', 'my%20notes.md'), '/store/ui/my notes.md');
+      expect(skillLinkPath(root, 'ui', '../other/SKILL.md'), '/store/other/SKILL.md');
+    });
+    test('ignores anchors and paths outside the store', () {
+      expect(skillLinkPath(root, 'ui', '#section'), isNull);
+      expect(skillLinkPath(root, 'ui', '../../etc/passwd'), isNull);
+      expect(skillLinkPath(root, 'ui', '/etc/passwd'), isNull);
+    });
+  });
+
   late Directory home;
   late CabinetPaths paths;
   late CabinetController controller;

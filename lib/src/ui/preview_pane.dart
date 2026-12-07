@@ -117,7 +117,7 @@ class _PreviewPaneState extends State<PreviewPane> {
                         Container(height: 1, color: context.separator),
                         const SizedBox(height: 14),
                       ],
-                      if (preview.body.trim().isNotEmpty) _Markdown(preview.body),
+                      if (preview.body.trim().isNotEmpty) _Markdown(preview.body, skillName: name),
                     ],
                   ),
                 ),
@@ -128,9 +128,11 @@ class _PreviewPaneState extends State<PreviewPane> {
 }
 
 class _Markdown extends StatelessWidget {
-  const _Markdown(this.data);
+  const _Markdown(this.data, {this.skillName});
 
   final String data;
+  // Relative links resolve against this skill's folder.
+  final String? skillName;
 
   @override
   Widget build(BuildContext context) {
@@ -172,7 +174,13 @@ class _Markdown extends StatelessWidget {
       data: data,
       styleSheet: sheet,
       onTapLink: (text, href, title) {
-        if (href != null && Uri.tryParse(href)?.hasScheme == true) CabinetScope.read(context).openUrl(href);
+        if (href == null) return;
+        final controller = CabinetScope.read(context);
+        if (Uri.tryParse(href)?.hasScheme == true) {
+          controller.openUrl(href);
+        } else if (skillName != null) {
+          controller.openSkillLink(skillName!, href);
+        }
       },
     );
   }
